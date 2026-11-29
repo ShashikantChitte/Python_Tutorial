@@ -39,7 +39,7 @@ Secrets live in the environment, not in code (compare the `.env` idea in [lesson
 
 ```text
 DATABASE_URL=sqlite+aiosqlite:///./app.db
-SECRET_KEY=3f9c1d7a5b2e48f0a6c4d19e7b83f25a0c6e91d4b7a3582fe0d1c94a6b7e3f58
+SECRET_KEY=replace-with-openssl-rand-hex-32
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=change-me-now
 ```
