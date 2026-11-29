@@ -40,8 +40,12 @@ Study notebooks for the Python course, as GitHub-readable Markdown. In every les
 | | [Practice Code – Modules and Packages](07_Modules%20and%20Packages/07_02_Practice%20Code%20-%20Modules%20and%20Packages.md) | 18 practice problems, each with an explanation and expected output |
 | **08_JSON** | [JSON](08_JSON/08_01_JSON.md) | `loads` / `dumps` / `load` / `dump`, type mapping, custom classes, nested data, Pydantic & `jsonschema`, `JSONDecodeError` |
 | | [Practice Code – JSON](08_JSON/08_02_Practice%20Code%20-%20JSON.md) | 6 practice problems, each with an explanation and expected output |
-| **09_REST APIs** | [REST APIs](09_REST%20APIs/09_01_REST_APIs.md) | `requests`: CRUD, error handling, `Session` & authentication, automatic retries, pagination |
-| | [Practice Code – REST APIs](09_REST%20APIs/09_02_Practice%20Code%20-%20REST%20APIs.md) | 6 practice problems, each with an explanation and expected output |
+| **09_REST APIs** | [REST APIs](09_REST%20APIs/09_01_REST_APIs.md) | `requests`: CRUD, error handling & status codes, `Session` & authentication (Bearer, Basic, cookie, API key, OAuth), `.env` secrets, automatic retries, pagination |
+| | [Async API Client](09_REST%20APIs/09_02_Async_API_Client.md) | `async` / `await`, `httpx.AsyncClient`, `tenacity` retries, `Retry-After`, `gather()` + `Semaphore` |
+| | [Building APIs with FastAPI](09_REST%20APIs/09_03_Building_APIs_with_FastAPI.md) | routes, automatic validation, async SQLModel (SQLite / PostgreSQL), Alembic migrations |
+| | [Authentication, JWT & Permissions](09_REST%20APIs/09_04_Auth_RBAC_and_Permissions.md) | Argon2 password hashing, JWT access tokens, `OAuth2PasswordBearer`, protected routes |
+| | [Production FastAPI Project](09_REST%20APIs/09_05_Production_FastAPI_Project.md) | modular project layout, refresh-token rotation, per-user ownership, admin RBAC |
+| | [Practice Code – REST APIs](09_REST%20APIs/09_06_Practice%20Code%20-%20REST%20APIs.md) | 19 practice problems, each with an explanation and expected output |
 | **10_File Handling** | [file handling](10_File%20Handling/10_01_File_Handling.md) | read / write / append, files and folders |
 | | [Practice Code – File Handling](10_File%20Handling/10_02_Practice%20Code%20-%20File%20Handling.md) | 19 practice problems, each with an explanation and expected output |
 | **11_Exceptions** | [exceptions](11_Exceptions/11_02_Exceptions.md) | `try` / `except` / `else` / `finally`, `raise`, custom exceptions |
@@ -67,7 +71,7 @@ Study notebooks for the Python course, as GitHub-readable Markdown. In every les
 2. **Run it yourself** – copy the code blocks into VS Code or JupyterLab (Python 3).
 3. Code that calls `input()` asks you to type an answer.
 
-Requirements: **Python 3.10 or newer** (the `match` statement). Lessons 01–07 and 10–11 need nothing else. Lesson 08 (JSON) uses `pydantic` and `jsonschema` in its validation section only (`pip install pydantic jsonschema`), and lesson 09 (REST APIs) needs `requests` (`pip install requests`). Some Practice Codes topics use extra packages; each file says which.
+Requirements: **Python 3.10 or newer** (the `match` statement). Lessons 01–07 and 10–11 need nothing else. Lesson 08 (JSON) uses `pydantic` and `jsonschema` in its validation section only (`pip install pydantic jsonschema`), and lesson 09 (REST APIs) needs `requests` and `python-dotenv` in its first lesson (`pip install requests python-dotenv`), then `httpx`, `tenacity`, `fastapi`, `uvicorn`, `sqlmodel`, `aiosqlite`, `alembic`, `pyjwt`, `pwdlib[argon2]`, `python-multipart` and `pydantic-settings` for the async and FastAPI lessons (each lesson lists its own `pip install`). Some Practice Codes topics use extra packages; each file says which.
 
 The *Modules and Packages* lessons create their own small example files, so nothing else has to be kept next to them.
 

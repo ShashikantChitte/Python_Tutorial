@@ -8,7 +8,9 @@ A **REST API** lets programs talk to a web service over HTTP: every *resource* (
 pip install requests
 ```
 
-> 🌐 The first examples call two free practice services: [JSONPlaceholder](https://jsonplaceholder.typicode.com) (fake posts, comments and todos) and [httpbin](https://httpbin.org) (echoes back what you send). They need an internet connection. **JSONPlaceholder pretends to save your changes but does not store anything**, so a `POST` returns a new `id` and a later `GET` will not find it. The retry, session and pagination examples run against a tiny **local server** defined in the next section, so those work offline and behave the same every time.
+The `.env` section further down also uses `python-dotenv` (`pip install python-dotenv`).
+
+> 🌐 The first examples call two free practice services: [JSONPlaceholder](https://jsonplaceholder.typicode.com) (fake posts, comments and todos) and [httpbin](https://httpbin.org) (echoes back what you send). They need an internet connection. **JSONPlaceholder pretends to save your changes but does not store anything**, so a `POST` returns a new `id` and a later `GET` will not find it. The error, authentication, retry and pagination examples run against a tiny **local server** defined in the next section, so those work offline and behave the same every time.
 
 > 📝 The outputs shown were captured with Python 3.12 and `requests` 2.x. Data from public services can change, so your values may differ slightly.
 
@@ -24,6 +26,9 @@ Some behaviour (failing servers, cookies, pagination) cannot be demonstrated rel
 | `/basic` | Requires HTTP Basic credentials `dev` / `secret` |
 | `/login` (POST) and `/dashboard` | Cookie login: `/login` sets a session cookie that `/dashboard` requires |
 | `/items?page=N&limit=L` | 25 items, paginated, with a `next` URL in the JSON body **and** a `Link` header |
+| `/apikey` | Accepts the key `key-123` in an `X-API-Key` header **or** an `api_key` query parameter |
+| `/oauth/token` (POST) and `/protected` | OAuth client-credentials demo: `/oauth/token` trades the client `my-client` / `my-secret` for a Bearer token, which `/protected` requires |
+| `/status/<code>` and `/html` | Answer with the given error status (`/status/429` also sends `Retry-After: 3`), or with an HTML page instead of JSON |
 
 <details>
 <summary>Show the practice server code (optional reading)</summary>
@@ -101,6 +106,40 @@ class PracticeHandler(BaseHTTPRequestHandler):
             next_url = f"{base}/items?page={page + 1}&limit={limit}" if has_next else None
             headers = {"Link": f'<{next_url}>; rel="next"'} if next_url else {}
             return self.send_json(200, {"results": batch, "next": next_url}, headers)
+
+        if url.path == "/oauth/token" and self.command == "POST":
+            expected = "Basic " + base64.b64encode(b"my-client:my-secret").decode()
+            if self.headers.get("Authorization") == expected:
+                return self.send_json(200, {"access_token": "tok-abc-123", "token_type": "bearer", "expires_in": 3600})
+            return self.send_json(401, {"error": "invalid_client"})
+
+        if url.path == "/protected":
+            if self.headers.get("Authorization") == "Bearer tok-abc-123":
+                return self.send_json(200, {"data": "top secret report"})
+            return self.send_json(401, {"error": "invalid or missing token"})
+
+        if url.path == "/apikey":
+            key = self.headers.get("X-API-Key") or q.get("api_key")
+            if key == "key-123":
+                return self.send_json(200, {"authenticated": True})
+            return self.send_json(401, {"error": "bad api key"})
+
+        if url.path.startswith("/status/"):
+            code = int(url.path.rsplit("/", 1)[1])
+            if code == 422:
+                return self.send_json(422, {"detail": [{"loc": ["body", "title"], "msg": "field required"}]})
+            if code == 429:
+                return self.send_json(429, {"error": "slow down"}, {"Retry-After": "3"})
+            return self.send_json(code, {"error": f"status {code}"})
+
+        if url.path == "/html":
+            raw = b"<html><body>Please log in</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
 
         self.send_json(404, {"error": "not found"})
 
@@ -292,6 +331,75 @@ ConnectionError: could not reach the server
 1
 ```
 
+## Reading Error Responses & Status Codes
+
+`raise_for_status()` tells you **that** a request failed; the **status code** and the **response body** tell you **why**. Many APIs describe the problem in the body (for example *which field* failed validation), so print `response.text` while debugging.
+
+| Status / error | What it means | Common fix in Python |
+|----------------|---------------|----------------------|
+| `400 Bad Request` | The syntax, JSON payload or query parameters are invalid | Check required fields and types; use `json=payload`, not `data=payload` |
+| `401 Unauthorized` | Missing, expired or malformed key / token | Make sure `os.getenv(...)` is not `None` and that the header reads `Bearer <token>` (with the space) |
+| `403 Forbidden` | The key is valid but lacks permission, or a bot filter blocked you | Check the key's scopes; try adding a `User-Agent` header such as `"MyApp/1.0"` |
+| `404 Not Found` | Wrong endpoint, version path or resource ID | Look for typos, a missing `/v1/` prefix or a trailing slash |
+| `422 Unprocessable Entity` | Valid JSON, but it failed the API's schema validation | Read `response.json()["detail"]` to see which field failed |
+| `429 Too Many Requests` | You hit the rate limit | Read the `Retry-After` header and back off (see *Automatic Retries* below) |
+| `500` / `502` / `503` | The server crashed or is overloaded | Retry after a short delay |
+| `JSONDecodeError` | The body is HTML or plain text, not JSON | Print `response.text`: it is often a login page or an empty `204` body |
+| `SSLError` | The HTTPS certificate could not be verified | Update the certificate bundle: `pip install --upgrade certifi` |
+
+The helper below turns that table into code: it reports the status, the matching hint and the body, and only calls `.json()` once the answer really is JSON.
+
+```python
+FIX_HINTS = {
+    401: "Key or token missing/expired: is the header 'Bearer <token>' and the variable not None?",
+    422: "Valid JSON but wrong shape: read response.json()['detail'] to find the field.",
+    429: "Rate limit: wait for the Retry-After time before trying again.",
+}
+
+
+def diagnose(path):
+    """Call an endpoint of the practice server and explain what went wrong."""
+    res = requests.get(BASE + path, timeout=5)
+    print(f"{res.status_code} <- {path}")
+    if res.status_code >= 400:
+        print("   hint:", FIX_HINTS.get(res.status_code, "See the API documentation."))
+        print("   body:", res.text)
+        if res.status_code == 429:
+            print("   wait:", res.headers.get("Retry-After"), "seconds (Retry-After header)")
+        return None
+    try:
+        return res.json()
+    except requests.exceptions.JSONDecodeError:
+        print("   hint: status 200, but the body is not JSON. Print res.text:")
+        print("   body:", res.text)
+
+
+for path in ("/status/401", "/status/422", "/status/429", "/html"):
+    diagnose(path)
+    print()
+```
+
+**Output:**
+
+```text
+401 <- /status/401
+   hint: Key or token missing/expired: is the header 'Bearer <token>' and the variable not None?
+   body: {"error": "status 401"}
+
+422 <- /status/422
+   hint: Valid JSON but wrong shape: read response.json()['detail'] to find the field.
+   body: {"detail": [{"loc": ["body", "title"], "msg": "field required"}]}
+
+429 <- /status/429
+   hint: Rate limit: wait for the Retry-After time before trying again.
+   body: {"error": "slow down"}
+   wait: 3 seconds (Retry-After header)
+
+200 <- /html
+   hint: status 200, but the body is not JSON. Print res.text:
+   body: <html><body>Please log in</body></html>
+```
+
 ## Authentication with `requests.Session()`
 
 A **`Session`** remembers settings between requests. It is the right tool whenever you make more than one call to the same service, for two reasons:
@@ -301,7 +409,56 @@ A **`Session`** remembers settings between requests. It is the right tool whenev
 
 Using it as a context manager (`with requests.Session() as session:`) closes the connection pool for you.
 
-### Pattern A: Bearer Token / API Key Header
+### Keeping Secrets in a `.env` File
+
+Keys and passwords do not belong in your source code. Put them in a small text file named `.env` (one `NAME=value` per line), add `.env` to `.gitignore`, and load it at start-up with the third-party **`python-dotenv`** package:
+
+```bash
+pip install python-dotenv
+```
+
+`load_dotenv()` copies the values into `os.environ`, where `os.getenv()` finds them. (Variables that already exist in the real environment are **not** overwritten unless you pass `override=True`.) The demo uses a file called `.env.demo` so it cannot clash with a real `.env` of yours.
+
+> ⚠️ `os.getenv("NAME")` returns **`None`** for a missing variable, and an f-string would then silently send `Authorization: Bearer None`. A small helper makes the program fail early with a clear message instead.
+
+```python
+import os
+from pathlib import Path
+from dotenv import load_dotenv, dotenv_values
+
+Path(".env.demo").write_text(
+    "API_KEY=key-123\n"
+    "CLIENT_ID=my-client\n"
+    "CLIENT_SECRET=my-secret\n"
+)
+
+load_dotenv(".env.demo")                       # file -> os.environ
+
+def require_env(name):
+    """Return an environment variable or stop with a clear error."""
+    value = os.getenv(name)
+    if not value:
+        raise RuntimeError(f"Missing environment variable: {name}")
+    return value
+
+print("API_KEY   :", require_env("API_KEY"))
+print("As a dict :", dict(dotenv_values(".env.demo")))      # read the file without touching os.environ
+
+try:
+    require_env("NOT_IN_THE_FILE")
+except RuntimeError as err:
+    print("Error     :", err)
+```
+
+**Output:**
+
+```text
+API_KEY   : key-123
+As a dict : {'API_KEY': 'key-123', 'CLIENT_ID': 'my-client', 'CLIENT_SECRET': 'my-secret'}
+Error     : Missing environment variable: NOT_IN_THE_FILE
+```
+
+### Pattern A: Bearer Token
 
 Most modern APIs expect `Authorization: Bearer <token>`. httpbin's `/headers` endpoint echoes back the headers it received, which proves the session attached ours.
 
@@ -327,7 +484,7 @@ Server received Auth  : Bearer demo-token-123
 Server received Accept: application/json
 ```
 
-> 🔐 Never hard-code real tokens in your source. Read them from the environment instead: `TOKEN = os.environ.get("API_TOKEN")`, so the secret stays out of your code and out of Git.
+> 🔐 The token above is a demo value. In real code, load it with `require_env("API_TOKEN")` from the `.env` section above, so the secret stays out of your code and out of Git.
 
 ### Pattern B: HTTP Basic Authentication
 
@@ -373,6 +530,74 @@ print("Without the session:", without.status_code, without.json())
 Cookies stored by the session: {'sid': 'abc123'}
 With the session   : 200 {'welcome': 'dev@example.com'}
 Without the session: 401 {'error': 'not logged in'}
+```
+
+### Pattern D: API Key (Header or Query Parameter)
+
+Simple APIs identify you with a single secret key. Most expect it in a **custom header** (the name is defined by the API: `X-API-Key`, `api-key`, …); some accept it as a **query parameter**. Prefer the header: a query parameter becomes part of the URL, and URLs end up in server logs, browser history and error messages (look at `res.url` below).
+
+```python
+import requests
+
+api_key = require_env("API_KEY")
+
+via_header = requests.get(f"{BASE}/apikey", headers={"X-API-Key": api_key}, timeout=10)
+print("Header:", via_header.status_code, via_header.json(), "| URL:", via_header.url.replace(BASE, ""))
+
+via_query = requests.get(f"{BASE}/apikey", params={"api_key": api_key}, timeout=10)
+print("Query :", via_query.status_code, via_query.json(), "| URL:", via_query.url.replace(BASE, ""))
+
+wrong = requests.get(f"{BASE}/apikey", headers={"X-API-Key": "not-the-key"}, timeout=10)
+print("Wrong :", wrong.status_code, wrong.json())
+```
+
+**Output:**
+
+```text
+Header: 200 {'authenticated': True} | URL: /apikey
+Query : 200 {'authenticated': True} | URL: /apikey?api_key=key-123
+Wrong : 401 {'error': 'bad api key'}
+```
+
+### Pattern E: OAuth 2.0 Client Credentials
+
+For server-to-server access many APIs use the **client-credentials flow**: you never send your permanent secret to the data endpoints. Instead you exchange a **client ID + secret** once for a short-lived **access token**, then send that token as a Bearer token (Pattern A above). When the token expires (`expires_in` seconds), repeat step 1.
+
+> 💡 Token endpoints expect a **form-encoded** body, so this is one of the rare cases where you pass `data=` instead of `json=`. Most providers want the client ID and secret as HTTP Basic credentials (`auth=`); a few want them in the form body instead, so check the provider's documentation.
+
+```python
+def get_access_token(token_url, client_id, client_secret):
+    """Step 1: trade client credentials for a short-lived access token."""
+    res = requests.post(
+        token_url,
+        data={"grant_type": "client_credentials"},
+        auth=(client_id, client_secret),
+        timeout=10,
+    )
+    res.raise_for_status()
+    payload = res.json()
+    return payload["access_token"], payload.get("expires_in")
+
+
+token, expires_in = get_access_token(
+    f"{BASE}/oauth/token", require_env("CLIENT_ID"), require_env("CLIENT_SECRET")
+)
+print("Token:", token, "| valid for", expires_in, "seconds")
+
+# Step 2: use the token like any other Bearer token
+with requests.Session() as session:
+    session.headers.update({"Authorization": f"Bearer {token}"})
+    print("With token   :", session.get(f"{BASE}/protected", timeout=10).json())
+
+print("Without token:", requests.get(f"{BASE}/protected", timeout=10).status_code)
+```
+
+**Output:**
+
+```text
+Token: tok-abc-123 | valid for 3600 seconds
+With token   : {'data': 'top secret report'}
+Without token: 401
 ```
 
 ## Automatic Retries & Rate-Limit Backoff
@@ -591,15 +816,16 @@ Items via the Link header: 25
 ## Clean Up & Key Takeaways
 
 1. Use `requests.get/post/put/patch/delete`, send JSON with `json=`, build query strings with `params=`, and read the answer with `response.json()`.
-2. **Always** set `timeout=` and call `response.raise_for_status()`; catch `requests.exceptions.RequestException` (or its specific children).
+2. **Always** set `timeout=` and call `response.raise_for_status()`; catch `requests.exceptions.RequestException` (or its specific children). When a call fails, the status code and `response.text` explain why.
 3. `PUT` / `DELETE` often return **no body** (`204`): check before calling `.json()`.
-4. Use `requests.Session()` for several calls: it re-uses connections and automatically sends headers, auth and cookies.
+4. Use `requests.Session()` for several calls: it re-uses connections and automatically sends headers, auth and cookies. Authenticate with a Bearer token, Basic credentials, a cookie, an API-key header or the OAuth client-credentials flow, and keep every secret in a `.env` file (`python-dotenv`), never in the source.
 5. Add an `HTTPAdapter` with `Retry` for `429` / `5xx` errors, and keep `POST` out of `allowed_methods` unless the API supports idempotency keys. `backoff_factor=1` waits 0 s, 2 s, 4 s.
 6. For large datasets paginate with a page loop, a `next` URL or the `Link` header, pause briefly between pages, and consider a generator.
 
-Stop the local practice server:
+Stop the local practice server and delete the demo `.env.demo` file:
 
 ```python
+os.remove(".env.demo")
 server.shutdown()
 server.server_close()
 print("Practice server stopped.")
@@ -610,3 +836,5 @@ print("Practice server stopped.")
 ```text
 Practice server stopped.
 ```
+
+> ➡️ **Next:** [Async API Client](09_02_Async_API_Client.md) fetches many URLs at once with `httpx`, and the following lessons switch sides and *build* an API with FastAPI.
